@@ -53,10 +53,10 @@ change must always go through a reviewed, versioned deployment.
   manifests. MCP bearer tokens are request-scoped and are not persisted.
 - MCP tool-call analytics record tool name, latency, and outcome without storing
   arguments or results.
-- Headless session runtime with calculator and chat surfaces sharing one turn
-  contract. Session state is currently held in memory.
-- Session manifests still describe browser, desktop, and custom surfaces, but
-  those runtimes are not implemented yet.
+- Headless session runtime with an open adapter registry. Chat and calculator
+  are the first adapters and share one turn contract.
+- Session manifests declare a runtime identifier and capabilities instead of a
+  closed surface enum. Session state is currently held in memory.
 
 ## Current exclusions
 
@@ -132,7 +132,7 @@ Create a calculator session and run a turn:
 curl -X POST http://127.0.0.1:8080/v1/sessions \
   -H 'Authorization: Bearer dev-key' \
   -H 'Content-Type: application/json' \
-  -d '{"manifest":{"schema_version":1,"name":"quick-calc","surface":"calculator","ui":{},"tools":[]}}'
+  -d '{"manifest":{"schema_version":1,"name":"quick-calc","runtime":"calculator","capabilities":["math.evaluate"],"ui":{},"tools":[]}}'
 
 curl -X POST http://127.0.0.1:8080/v1/sessions/<session-id>/turns \
   -H 'Authorization: Bearer dev-key' \
@@ -169,7 +169,7 @@ exit criterion before the next phase starts.
 | 1. Registry and gateway | Publish agents/MCP servers, list versions, route BYOK model calls | A tenant can publish, read, and call through the API |
 | 2. Analytics spine (in progress) | Append-only model and MCP events with cost, latency, errors | A request produces traceable usage without storing prompt content by default |
 | 3. MCP proxy (HTTP slice) | Register a connection, authorize a tool call, record its result | One real HTTP MCP tool runs through the proxy with tenant policy |
-| 4. Session runtime (headless slice) | Manifest-driven chat and calculator sessions | Two different session surfaces use the same runtime contract |
+| 4. Session runtime (adapter slice) | Manifest-driven adapters for chat and calculator | Two different runtimes use the same turn contract and a new adapter can be registered |
 | 5. Maintenance loop | Health scores, version diffs, deprecation and rollback | Analytics can propose a change that is reviewed and versioned |
 | 6. Production hardening | Rate limits, encrypted credentials, retention controls, audit logs | Tenant isolation and recovery are exercised by integration tests |
 | 7. Intuitive workspace | Guided builder with code, low-code, and no-code views | All builders edit the same versioned manifest |

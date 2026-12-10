@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 agentmesh-core.workspace = true
 agentmesh-model-gateway.workspace = true
+async-trait.workspace = true
 evalexpr.workspace = true
 secrecy.workspace = true
 serde.workspace = true
@@ -16,7 +17,4 @@ thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
-async-trait.workspace = true
 

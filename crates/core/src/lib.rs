@@ -121,16 +121,6 @@ impl NewArtifactVersion {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionSurface {
-    Chat,
-    Calculator,
-    Browser,
-    Desktop,
-    Custom,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolGrant {
     pub name: String,
@@ -145,7 +135,9 @@ pub struct SessionManifest {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    pub surface: SessionSurface,
+    pub runtime: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
     #[serde(default)]
     pub ui: Value,
     #[serde(default)]
@@ -159,12 +151,27 @@ impl SessionManifest {
         if self.schema_version != MANIFEST_SCHEMA_VERSION {
             return Err(CoreError::UnsupportedManifestVersion(self.schema_version));
         }
-        if self.name.trim().is_empty() {
+        if self.name.trim().is_empty() || !is_valid_runtime_id(&self.runtime) {
+            return Err(CoreError::InvalidManifest);
+        }
+        if self
+            .capabilities
+            .iter()
+            .any(|capability| capability.trim().is_empty())
+        {
             return Err(CoreError::InvalidManifest);
         }
 
         Ok(())
     }
+}
+
+pub fn is_valid_runtime_id(runtime: &str) -> bool {
+    !runtime.is_empty()
+        && runtime.len() <= 128
+        && runtime
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'/'))
 }
 
 pub fn is_valid_artifact_name(name: &str) -> bool {
@@ -212,7 +219,8 @@ mod tests {
             schema_version: MANIFEST_SCHEMA_VERSION + 1,
             name: "calculator".into(),
             description: String::new(),
-            surface: SessionSurface::Calculator,
+            runtime: "calculator".into(),
+            capabilities: vec!["math.evaluate".into()],
             ui: serde_json::json!({}),
             model: None,
             tools: Vec::new(),

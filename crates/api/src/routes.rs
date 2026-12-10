@@ -565,7 +565,7 @@ mod tests {
             .header(AUTHORIZATION, "Bearer test-key")
             .header("content-type", "application/json")
             .body(Body::from(
-                r#"{"manifest":{"schema_version":1,"name":"quick-calc","surface":"calculator","ui":{},"tools":[]}}"#,
+                r#"{"manifest":{"schema_version":1,"name":"quick-calc","runtime":"calculator","capabilities":["math.evaluate"],"ui":{},"tools":[]}}"#,
             ))
             .unwrap();
         let response = app.clone().oneshot(create).await.unwrap();
