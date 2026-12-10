@@ -1,10 +1,11 @@
 use std::{sync::Arc, time::Instant};
 
 use agentmesh_analytics::{AnalyticsEvent, AnalyticsStore, AnalyticsSummary, CallOutcome};
-use agentmesh_core::{Artifact, ArtifactKind, NewArtifact, NewArtifactVersion};
+use agentmesh_core::{Artifact, ArtifactKind, NewArtifact, NewArtifactVersion, SessionManifest};
 use agentmesh_mcp::{McpError, McpProxy, McpServerManifest};
 use agentmesh_model_gateway::{ChatRequest, GatewayError, ModelGateway};
 use agentmesh_registry::RegistryStore;
+use agentmesh_session::{Session, SessionService, SessionTurn, TurnContext};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -29,6 +30,7 @@ pub struct AppState {
     pub gateway: Arc<ModelGateway>,
     pub analytics: Arc<dyn AnalyticsStore>,
     pub mcp: Arc<dyn McpProxy>,
+    pub sessions: Arc<SessionService>,
 }
 
 pub fn build_router(state: AppState, auth: AuthState) -> Router {
@@ -40,6 +42,9 @@ pub fn build_router(state: AppState, auth: AuthState) -> Router {
         )
         .route("/v1/gateway/chat", post(chat))
         .route("/v1/mcp/tools/call", post(call_mcp_tool))
+        .route("/v1/sessions", post(create_session))
+        .route("/v1/sessions/{session_id}", get(get_session))
+        .route("/v1/sessions/{session_id}/turns", post(session_turn))
         .route("/v1/analytics/summary", get(analytics_summary))
         .route_layer(middleware::from_fn_with_state(auth, require_api_key));
 
@@ -257,6 +262,68 @@ async fn call_mcp_tool(
     }))
 }
 
+#[derive(Deserialize)]
+struct CreateSessionRequest {
+    manifest: SessionManifest,
+}
+
+async fn create_session(
+    State(state): State<AppState>,
+    Extension(tenant_id): Extension<Uuid>,
+    Json(request): Json<CreateSessionRequest>,
+) -> Result<(StatusCode, Json<Session>), ApiError> {
+    let session = state.sessions.create(tenant_id, request.manifest).await?;
+
+    Ok((StatusCode::CREATED, Json(session)))
+}
+
+async fn get_session(
+    State(state): State<AppState>,
+    Extension(tenant_id): Extension<Uuid>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<Session>, ApiError> {
+    let session = state.sessions.get(tenant_id, session_id).await?;
+
+    Ok(Json(session))
+}
+
+#[derive(Deserialize)]
+struct SessionTurnRequest {
+    input: String,
+    provider: Option<String>,
+}
+
+async fn session_turn(
+    State(state): State<AppState>,
+    Extension(tenant_id): Extension<Uuid>,
+    Path(session_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<SessionTurnRequest>,
+) -> Result<Json<SessionTurn>, ApiError> {
+    let api_key = headers
+        .get("x-provider-api-key")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| SecretString::from(value.to_owned()));
+    let turn = state
+        .sessions
+        .turn(
+            tenant_id,
+            session_id,
+            request.input,
+            TurnContext {
+                provider: request
+                    .provider
+                    .unwrap_or_else(|| "openai-compatible".into()),
+                api_key,
+            },
+        )
+        .await?;
+
+    Ok(Json(turn))
+}
+
 async fn analytics_summary(
     State(state): State<AppState>,
     Extension(tenant_id): Extension<Uuid>,
@@ -353,6 +420,7 @@ mod tests {
                 gateway: Arc::new(ModelGateway::new()),
                 analytics: Arc::new(MemoryAnalytics::default()),
                 mcp,
+                sessions: Arc::new(SessionService::new(Arc::new(ModelGateway::new()))),
             },
             auth,
         )
@@ -488,5 +556,36 @@ mod tests {
         let summary: AnalyticsSummary = serde_json::from_slice(&body).unwrap();
         assert_eq!(summary.total_calls, 1);
         assert_eq!(summary.successful_calls, 1);
+    }
+
+    #[tokio::test]
+    async fn calculator_session_runs_through_the_turn_contract() {
+        let app = test_app();
+        let create = Request::post("/v1/sessions")
+            .header(AUTHORIZATION, "Bearer test-key")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"manifest":{"schema_version":1,"name":"quick-calc","surface":"calculator","ui":{},"tools":[]}}"#,
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(create).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let session: Session = serde_json::from_slice(&body).unwrap();
+
+        let turn = Request::post(format!("/v1/sessions/{}/turns", session.id))
+            .header(AUTHORIZATION, "Bearer test-key")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"input":"2 + 3 * 4"}"#))
+            .unwrap();
+        let response = app.oneshot(turn).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let turn: SessionTurn = serde_json::from_slice(&body).unwrap();
+
+        assert_eq!(
+            turn.output,
+            agentmesh_session::SessionOutput::Value { value: json!(14) }
+        );
     }
 }

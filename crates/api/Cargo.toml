@@ -11,6 +11,7 @@ agentmesh-core.workspace = true
 agentmesh-mcp.workspace = true
 agentmesh-model-gateway.workspace = true
 agentmesh-registry.workspace = true
+agentmesh-session.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 semver.workspace = true

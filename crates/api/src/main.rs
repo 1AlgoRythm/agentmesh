@@ -6,6 +6,7 @@ use agentmesh_api::{AppState, AuthState, Config, build_router};
 use agentmesh_mcp::HttpMcpProxy;
 use agentmesh_model_gateway::{ModelGateway, OpenAiCompatibleProvider};
 use agentmesh_registry::{MemoryRegistry, PostgresRegistry, RegistryStore};
+use agentmesh_session::SessionService;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -30,13 +31,16 @@ async fn main() -> anyhow::Result<()> {
         "openai-compatible",
         &config.provider_base_url,
     )?))?;
+    let gateway = Arc::new(gateway);
+    let sessions = Arc::new(SessionService::new(gateway.clone()));
     let auth = AuthState::from_api_keys(config.api_keys);
     let app = build_router(
         AppState {
             registry,
-            gateway: Arc::new(gateway),
+            gateway,
             analytics: Arc::new(MemoryAnalytics::default()),
             mcp: Arc::new(HttpMcpProxy::new()?),
+            sessions,
         },
         auth,
     );

@@ -6,6 +6,7 @@ members = [
     "crates/mcp",
     "crates/model-gateway",
     "crates/registry",
+    "crates/session",
 ]
 resolver = "2"
 
@@ -21,10 +22,12 @@ agentmesh-analytics = { path = "crates/analytics" }
 agentmesh-mcp = { path = "crates/mcp" }
 agentmesh-model-gateway = { path = "crates/model-gateway" }
 agentmesh-registry = { path = "crates/registry" }
+agentmesh-session = { path = "crates/session" }
 anyhow = "1"
 async-trait = "0.1"
 axum = "0.8"
 http-body-util = "0.1"
+evalexpr = "14"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 secrecy = "0.10"
 semver = { version = "1", features = ["serde"] }

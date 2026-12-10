@@ -2,6 +2,7 @@ use agentmesh_analytics::AnalyticsError;
 use agentmesh_mcp::McpError;
 use agentmesh_model_gateway::GatewayError;
 use agentmesh_registry::RegistryError;
+use agentmesh_session::SessionError;
 use axum::{
     Json,
     http::StatusCode,
@@ -59,6 +60,16 @@ impl From<AnalyticsError> for ApiError {
 impl From<McpError> for ApiError {
     fn from(error: McpError) -> Self {
         Self::Mcp(error)
+    }
+}
+
+impl From<SessionError> for ApiError {
+    fn from(error: SessionError) -> Self {
+        match error {
+            SessionError::NotFound => Self::NotFound,
+            SessionError::Model(error) => Self::Gateway(error),
+            other => Self::BadRequest(other.to_string()),
+        }
     }
 }
 

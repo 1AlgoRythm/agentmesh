@@ -23,6 +23,7 @@ dependencies = [
  "agentmesh-mcp",
  "agentmesh-model-gateway",
  "agentmesh-registry",
+ "agentmesh-session",
  "anyhow",
  "async-trait",
  "axum",
@@ -90,6 +91,23 @@ dependencies = [
  "serde_json",
  "sha2",
  "sqlx",
+ "thiserror",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "agentmesh-session"
+version = "0.1.0"
+dependencies = [
+ "agentmesh-core",
+ "agentmesh-model-gateway",
+ "async-trait",
+ "evalexpr",
+ "secrecy",
+ "serde",
+ "serde_json",
  "thiserror",
  "time",
  "tokio",
@@ -436,6 +454,12 @@ dependencies = [
  "home",
  "windows-sys 0.48.0",
 ]
+
+[[package]]
+name = "evalexpr"
+version = "14.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29260bf8607ccb1de1c42ceecca968ea467a6f43e06e61c2759b4b80c580f3c9"
 
 [[package]]
 name = "event-listener"
