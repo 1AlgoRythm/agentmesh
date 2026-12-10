@@ -71,6 +71,29 @@ impl AnalyticsEvent {
             completion_tokens,
         }
     }
+
+    pub fn mcp_tool_call(
+        tenant_id: Uuid,
+        tool: impl Into<String>,
+        outcome: CallOutcome,
+        error_code: Option<String>,
+        latency_ms: u64,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            tenant_id,
+            occurred_at: OffsetDateTime::now_utc(),
+            kind: CallKind::McpTool,
+            provider: "mcp".into(),
+            model: None,
+            tool: Some(tool.into()),
+            outcome,
+            error_code,
+            latency_ms,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

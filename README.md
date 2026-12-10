@@ -47,6 +47,11 @@ change must always go through a reviewed, versioned deployment.
 - Privacy-preserving model-call analytics with latency, outcome, and token
   usage. Prompt and completion content are not stored.
 - Tenant-scoped analytics summary API backed by a bounded in-memory store.
+- HTTP MCP proxy with initialize/session handling and `tools/call` support.
+- MCP server connection details live in versioned, tenant-owned artifact
+  manifests. MCP bearer tokens are request-scoped and are not persisted.
+- MCP tool-call analytics record tool name, latency, and outcome without storing
+  arguments or results.
 - Session manifest contracts for chat, calculator, browser, desktop, and custom
   surfaces. No session runtime is implemented yet.
 
@@ -54,7 +59,8 @@ change must always go through a reviewed, versioned deployment.
 
 - Web UI, visual builder, and no-code editor.
 - Durable analytics storage, dashboards, recommendations, and billing.
-- MCP server execution or tool proxying.
+- MCP stdio transport, streamable HTTP SSE responses, and durable credential
+  storage.
 - Browser, desktop, or calculator runtime adapters.
 - Agent orchestration, vector databases, and model evaluation pipelines.
 - Public GitHub repository setup or deployment infrastructure.
@@ -100,6 +106,21 @@ curl -X POST http://127.0.0.1:8080/v1/gateway/chat \
   -d '{"provider":"openai-compatible","model":"gpt-4.1-mini","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
+Publish an MCP server version and call one of its tools:
+
+```bash
+curl -X POST http://127.0.0.1:8080/v1/artifacts/<artifact-id>/versions \
+  -H 'Authorization: Bearer dev-key' \
+  -H 'Content-Type: application/json' \
+  -d '{"version":"1.0.0","manifest":{"schema_version":1,"mcp":{"transport":"http","endpoint":"http://127.0.0.1:3000/mcp"}}}'
+
+curl -X POST http://127.0.0.1:8080/v1/mcp/tools/call \
+  -H 'Authorization: Bearer dev-key' \
+  -H 'x-mcp-bearer-token: OPTIONAL_MCP_TOKEN' \
+  -H 'Content-Type: application/json' \
+  -d '{"artifact_id":"<artifact-id>","version":"1.0.0","tool":"add","arguments":{"a":2,"b":3}}'
+```
+
 ## PostgreSQL
 
 ```bash
@@ -128,7 +149,7 @@ exit criterion before the next phase starts.
 | 0. Contracts | Artifact, version, session, tenant, and gateway types | Invalid manifests and cross-tenant access are rejected |
 | 1. Registry and gateway | Publish agents/MCP servers, list versions, route BYOK model calls | A tenant can publish, read, and call through the API |
 | 2. Analytics spine (in progress) | Append-only model and MCP events with cost, latency, errors | A request produces traceable usage without storing prompt content by default |
-| 3. MCP proxy | Register a connection, authorize a tool call, record its result | One real MCP tool runs through the proxy with tenant policy |
+| 3. MCP proxy (HTTP slice) | Register a connection, authorize a tool call, record its result | One real HTTP MCP tool runs through the proxy with tenant policy |
 | 4. Session runtime | Manifest-driven chat and calculator sessions | Two different session surfaces use the same runtime contract |
 | 5. Maintenance loop | Health scores, version diffs, deprecation and rollback | Analytics can propose a change that is reviewed and versioned |
 | 6. Production hardening | Rate limits, encrypted credentials, retention controls, audit logs | Tenant isolation and recovery are exercised by integration tests |
@@ -146,6 +167,8 @@ exit criterion before the next phase starts.
    need for it.
 6. Analytics stores metadata by default. Prompt, completion, and tool payload
    retention must be an explicit tenant policy, not an accidental default.
+7. MCP credentials are transient request inputs. Persisting or logging them
+   requires an encrypted credential design first.
 
 ## License
 

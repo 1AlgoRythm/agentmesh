@@ -1,4 +1,5 @@
 use agentmesh_analytics::AnalyticsError;
+use agentmesh_mcp::McpError;
 use agentmesh_model_gateway::GatewayError;
 use agentmesh_registry::RegistryError;
 use axum::{
@@ -15,6 +16,7 @@ pub enum ApiError {
     NotFound,
     Conflict(String),
     Gateway(GatewayError),
+    Mcp(McpError),
     Internal(String),
 }
 
@@ -54,6 +56,12 @@ impl From<AnalyticsError> for ApiError {
     }
 }
 
+impl From<McpError> for ApiError {
+    fn from(error: McpError) -> Self {
+        Self::Mcp(error)
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code, message) = match self {
@@ -70,6 +78,7 @@ impl IntoResponse for ApiError {
             ),
             Self::Conflict(message) => (StatusCode::CONFLICT, "conflict", message),
             Self::Gateway(error) => gateway_error(error),
+            Self::Mcp(error) => mcp_error(error),
             Self::Internal(message) => {
                 tracing::error!(error = %message, "request failed");
                 (
@@ -87,6 +96,52 @@ impl IntoResponse for ApiError {
             }),
         )
             .into_response()
+    }
+}
+
+fn mcp_error(error: McpError) -> (StatusCode, &'static str, String) {
+    match error {
+        McpError::InvalidManifest(message) => {
+            (StatusCode::BAD_REQUEST, "invalid_mcp_manifest", message)
+        }
+        McpError::InvalidEndpoint => (
+            StatusCode::BAD_REQUEST,
+            "invalid_mcp_endpoint",
+            "the MCP endpoint is invalid".into(),
+        ),
+        McpError::InvalidArguments(message) => {
+            (StatusCode::BAD_REQUEST, "invalid_mcp_arguments", message)
+        }
+        McpError::UpstreamStatus(401 | 403) => (
+            StatusCode::UNAUTHORIZED,
+            "mcp_unauthorized",
+            "the MCP server rejected the credentials".into(),
+        ),
+        McpError::UpstreamStatus(429) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "mcp_rate_limited",
+            "the MCP server rate limited the request".into(),
+        ),
+        McpError::UpstreamStatus(status) => (
+            StatusCode::BAD_GATEWAY,
+            "mcp_server_error",
+            format!("the MCP server returned status {status}"),
+        ),
+        McpError::Protocol(_) => (
+            StatusCode::BAD_GATEWAY,
+            "mcp_protocol_error",
+            "the MCP server returned a protocol error".into(),
+        ),
+        McpError::InvalidResponse => (
+            StatusCode::BAD_GATEWAY,
+            "mcp_invalid_response",
+            "the MCP server returned an invalid response".into(),
+        ),
+        McpError::Unavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "mcp_unavailable",
+            "the MCP server is unavailable".into(),
+        ),
     }
 }
 

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use agentmesh_analytics::MemoryAnalytics;
 use agentmesh_api::config::RegistryConfig;
 use agentmesh_api::{AppState, AuthState, Config, build_router};
+use agentmesh_mcp::HttpMcpProxy;
 use agentmesh_model_gateway::{ModelGateway, OpenAiCompatibleProvider};
 use agentmesh_registry::{MemoryRegistry, PostgresRegistry, RegistryStore};
 use tokio::net::TcpListener;
@@ -35,6 +36,7 @@ async fn main() -> anyhow::Result<()> {
             registry,
             gateway: Arc::new(gateway),
             analytics: Arc::new(MemoryAnalytics::default()),
+            mcp: Arc::new(HttpMcpProxy::new()?),
         },
         auth,
     );

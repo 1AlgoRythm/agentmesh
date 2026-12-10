@@ -2,6 +2,7 @@ use std::{sync::Arc, time::Instant};
 
 use agentmesh_analytics::{AnalyticsEvent, AnalyticsStore, AnalyticsSummary, CallOutcome};
 use agentmesh_core::{Artifact, ArtifactKind, NewArtifact, NewArtifactVersion};
+use agentmesh_mcp::{McpError, McpProxy, McpServerManifest};
 use agentmesh_model_gateway::{ChatRequest, GatewayError, ModelGateway};
 use agentmesh_registry::RegistryStore;
 use axum::{
@@ -12,8 +13,9 @@ use axum::{
     routing::{get, post},
 };
 use secrecy::SecretString;
+use semver::Version;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
@@ -26,6 +28,7 @@ pub struct AppState {
     pub registry: Arc<dyn RegistryStore>,
     pub gateway: Arc<ModelGateway>,
     pub analytics: Arc<dyn AnalyticsStore>,
+    pub mcp: Arc<dyn McpProxy>,
 }
 
 pub fn build_router(state: AppState, auth: AuthState) -> Router {
@@ -36,6 +39,7 @@ pub fn build_router(state: AppState, auth: AuthState) -> Router {
             post(publish_version),
         )
         .route("/v1/gateway/chat", post(chat))
+        .route("/v1/mcp/tools/call", post(call_mcp_tool))
         .route("/v1/analytics/summary", get(analytics_summary))
         .route_layer(middleware::from_fn_with_state(auth, require_api_key));
 
@@ -178,6 +182,81 @@ async fn chat(
     result.map(Json).map_err(ApiError::from)
 }
 
+#[derive(Deserialize)]
+struct McpToolCallRequest {
+    artifact_id: Uuid,
+    version: String,
+    tool: String,
+    #[serde(default)]
+    arguments: Value,
+}
+
+#[derive(Serialize)]
+struct McpToolCallResponse {
+    artifact_id: Uuid,
+    version: Version,
+    tool: String,
+    result: Value,
+}
+
+async fn call_mcp_tool(
+    State(state): State<AppState>,
+    Extension(tenant_id): Extension<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<McpToolCallRequest>,
+) -> Result<Json<McpToolCallResponse>, ApiError> {
+    let version = Version::parse(&request.version)
+        .map_err(|error| ApiError::BadRequest(format!("invalid version: {error}")))?;
+    let stored = state
+        .registry
+        .get_version(tenant_id, request.artifact_id, &version)
+        .await?;
+    let manifest = McpServerManifest::from_value(&stored.manifest)?;
+    let bearer_token = headers
+        .get("x-mcp-bearer-token")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| SecretString::from(value.to_owned()));
+    let arguments = if request.arguments.is_null() {
+        json!({})
+    } else {
+        request.arguments
+    };
+    let started = Instant::now();
+    let result = state
+        .mcp
+        .call_tool(
+            manifest.mcp.endpoint,
+            bearer_token,
+            &request.tool,
+            arguments,
+        )
+        .await;
+    let latency_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    let (outcome, error_code) = match &result {
+        Ok(_) => (CallOutcome::Success, None),
+        Err(error) => (CallOutcome::Failure, Some(mcp_error_code(error).to_owned())),
+    };
+    let event = AnalyticsEvent::mcp_tool_call(
+        tenant_id,
+        request.tool.clone(),
+        outcome,
+        error_code,
+        latency_ms,
+    );
+    if let Err(error) = state.analytics.record(event).await {
+        tracing::warn!(%error, "failed to record analytics event");
+    }
+
+    Ok(Json(McpToolCallResponse {
+        artifact_id: request.artifact_id,
+        version,
+        tool: request.tool,
+        result: result?,
+    }))
+}
+
 async fn analytics_summary(
     State(state): State<AppState>,
     Extension(tenant_id): Extension<Uuid>,
@@ -185,6 +264,20 @@ async fn analytics_summary(
     let summary = state.analytics.summary(tenant_id).await?;
 
     Ok(Json(summary))
+}
+
+fn mcp_error_code(error: &McpError) -> &'static str {
+    match error {
+        McpError::InvalidManifest(_) => "invalid_mcp_manifest",
+        McpError::InvalidEndpoint => "invalid_mcp_endpoint",
+        McpError::InvalidArguments(_) => "invalid_mcp_arguments",
+        McpError::UpstreamStatus(401 | 403) => "mcp_unauthorized",
+        McpError::UpstreamStatus(429) => "mcp_rate_limited",
+        McpError::UpstreamStatus(_) => "mcp_server_error",
+        McpError::Protocol(_) => "mcp_protocol_error",
+        McpError::InvalidResponse => "mcp_invalid_response",
+        McpError::Unavailable => "mcp_unavailable",
+    }
 }
 
 fn gateway_error_code(error: &GatewayError) -> &'static str {
@@ -203,7 +296,9 @@ fn gateway_error_code(error: &GatewayError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use agentmesh_analytics::MemoryAnalytics;
+    use agentmesh_mcp::{McpProxy, Url};
     use agentmesh_registry::MemoryRegistry;
+    use async_trait::async_trait;
     use axum::{
         body::Body,
         http::{Request, header::AUTHORIZATION},
@@ -214,17 +309,50 @@ mod tests {
     use super::*;
     use crate::config::ApiKeyConfig;
 
+    struct MockMcp;
+
+    #[async_trait]
+    impl McpProxy for MockMcp {
+        async fn call_tool(
+            &self,
+            _endpoint: Url,
+            _bearer_token: Option<SecretString>,
+            tool: &str,
+            arguments: Value,
+        ) -> Result<Value, McpError> {
+            Ok(json!({
+                "content": [{
+                    "type": "text",
+                    "text": format!("{tool}:{}", arguments["a"])
+                }],
+                "isError": false
+            }))
+        }
+    }
+
     fn test_app() -> Router {
-        let tenant_id = Uuid::new_v4();
+        test_app_for(
+            Uuid::new_v4(),
+            Arc::new(MemoryRegistry::new()),
+            Arc::new(MockMcp),
+        )
+    }
+
+    fn test_app_for(
+        tenant_id: Uuid,
+        registry: Arc<dyn RegistryStore>,
+        mcp: Arc<dyn McpProxy>,
+    ) -> Router {
         let auth = AuthState::from_api_keys(vec![ApiKeyConfig {
             key: "test-key".into(),
             tenant_id,
         }]);
         build_router(
             AppState {
-                registry: Arc::new(MemoryRegistry::new()),
+                registry,
                 gateway: Arc::new(ModelGateway::new()),
                 analytics: Arc::new(MemoryAnalytics::default()),
+                mcp,
             },
             auth,
         )
@@ -299,5 +427,66 @@ mod tests {
 
         assert_eq!(summary.total_calls, 1);
         assert_eq!(summary.failed_calls, 1);
+    }
+
+    #[tokio::test]
+    async fn calls_a_versioned_mcp_tool_and_records_analytics() {
+        let tenant_id = Uuid::new_v4();
+        let registry = MemoryRegistry::new();
+        let artifact = registry
+            .create_artifact(
+                NewArtifact::new(
+                    tenant_id,
+                    ArtifactKind::McpServer,
+                    "calculator-mcp",
+                    "calculator tools",
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        registry
+            .publish_version(
+                tenant_id,
+                artifact.id,
+                NewArtifactVersion::new(
+                    "1.0.0",
+                    json!({
+                        "schema_version": 1,
+                        "mcp": {
+                            "transport": "http",
+                            "endpoint": "http://127.0.0.1:9999/mcp"
+                        }
+                    }),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let app = test_app_for(tenant_id, Arc::new(registry), Arc::new(MockMcp));
+        let call = Request::post("/v1/mcp/tools/call")
+            .header(AUTHORIZATION, "Bearer test-key")
+            .header("content-type", "application/json")
+            .body(Body::from(format!(
+                r#"{{"artifact_id":"{}","version":"1.0.0","tool":"add","arguments":{{"a":2}}}}"#,
+                artifact.id
+            )))
+            .unwrap();
+
+        let response = app.clone().oneshot(call).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["result"]["content"][0]["text"], "add:2");
+
+        let summary = Request::get("/v1/analytics/summary")
+            .header(AUTHORIZATION, "Bearer test-key")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(summary).await.unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let summary: AnalyticsSummary = serde_json::from_slice(&body).unwrap();
+        assert_eq!(summary.total_calls, 1);
+        assert_eq!(summary.successful_calls, 1);
     }
 }

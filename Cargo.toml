@@ -3,6 +3,7 @@ members = [
     "crates/api",
     "crates/analytics",
     "crates/core",
+    "crates/mcp",
     "crates/model-gateway",
     "crates/registry",
 ]
@@ -17,6 +18,7 @@ rust-version = "1.85"
 [workspace.dependencies]
 agentmesh-core = { path = "crates/core" }
 agentmesh-analytics = { path = "crates/analytics" }
+agentmesh-mcp = { path = "crates/mcp" }
 agentmesh-model-gateway = { path = "crates/model-gateway" }
 agentmesh-registry = { path = "crates/registry" }
 anyhow = "1"
@@ -37,4 +39,5 @@ tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["serde", "v4"] }
+url = { version = "2", features = ["serde"] }
 
