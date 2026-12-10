@@ -1,0 +1,38 @@
+[workspace]
+members = [
+    "crates/api",
+    "crates/core",
+    "crates/model-gateway",
+    "crates/registry",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+agentmesh-core = { path = "crates/core" }
+agentmesh-model-gateway = { path = "crates/model-gateway" }
+agentmesh-registry = { path = "crates/registry" }
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+http-body-util = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+secrecy = "0.10"
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "uuid", "time", "json", "migrate", "macros"] }
+thiserror = "2"
+time = { version = "0.3", features = ["serde", "formatting", "macros"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "signal"] }
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+
