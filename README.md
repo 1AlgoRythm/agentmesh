@@ -41,6 +41,8 @@ change must always go through a reviewed, versioned deployment.
 - Tenant-scoped artifact registry for agents and MCP servers.
 - Immutable semantic versions with SHA-256 manifest checksums.
 - Idempotent republishing of identical content; conflicting content is rejected.
+- Artifact lookup, semantic-version listing, RFC 6902 manifest diffs, and
+  rollback by publishing an older manifest under a new version.
 - In-memory registry for fast development and tests.
 - PostgreSQL registry with SQLx migrations for durable deployment.
 - BYOK model gateway with one OpenAI-compatible provider adapter.
@@ -96,6 +98,17 @@ curl -X POST http://127.0.0.1:8080/v1/artifacts \
 
 curl 'http://127.0.0.1:8080/v1/artifacts?kind=agent' \
   -H 'Authorization: Bearer dev-key'
+
+curl http://127.0.0.1:8080/v1/artifacts/<artifact-id>/versions \
+  -H 'Authorization: Bearer dev-key'
+
+curl 'http://127.0.0.1:8080/v1/artifacts/<artifact-id>/versions/2.0.0/diff?against=1.0.0' \
+  -H 'Authorization: Bearer dev-key'
+
+curl -X POST http://127.0.0.1:8080/v1/artifacts/<artifact-id>/versions/1.0.0/rollback \
+  -H 'Authorization: Bearer dev-key' \
+  -H 'Content-Type: application/json' \
+  -d '{"as_version":"3.0.0"}'
 
 curl http://127.0.0.1:8080/v1/analytics/summary \
   -H 'Authorization: Bearer dev-key'
@@ -170,7 +183,7 @@ exit criterion before the next phase starts.
 | 2. Analytics spine (in progress) | Append-only model and MCP events with cost, latency, errors | A request produces traceable usage without storing prompt content by default |
 | 3. MCP proxy (HTTP slice) | Register a connection, authorize a tool call, record its result | One real HTTP MCP tool runs through the proxy with tenant policy |
 | 4. Session runtime (adapter slice) | Manifest-driven adapters for chat and calculator | Two different runtimes use the same turn contract and a new adapter can be registered |
-| 5. Maintenance loop | Health scores, version diffs, deprecation and rollback | Analytics can propose a change that is reviewed and versioned |
+| 5. Maintenance loop (version slice) | Version diffs and rollback now; health scores, deprecation, and recommendations next | Analytics can propose a change that is reviewed and versioned |
 | 6. Production hardening | Rate limits, encrypted credentials, retention controls, audit logs | Tenant isolation and recovery are exercised by integration tests |
 | 7. Intuitive workspace | Guided builder with code, low-code, and no-code views | All builders edit the same versioned manifest |
 

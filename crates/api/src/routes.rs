@@ -1,10 +1,12 @@
 use std::{sync::Arc, time::Instant};
 
 use agentmesh_analytics::{AnalyticsEvent, AnalyticsStore, AnalyticsSummary, CallOutcome};
-use agentmesh_core::{Artifact, ArtifactKind, NewArtifact, NewArtifactVersion, SessionManifest};
+use agentmesh_core::{
+    Artifact, ArtifactKind, ArtifactVersion, NewArtifact, NewArtifactVersion, SessionManifest,
+};
 use agentmesh_mcp::{McpError, McpProxy, McpServerManifest};
 use agentmesh_model_gateway::{ChatRequest, GatewayError, ModelGateway};
-use agentmesh_registry::RegistryStore;
+use agentmesh_registry::{ManifestPatch, RegistryStore, diff_manifests};
 use agentmesh_session::{Session, SessionService, SessionTurn, TurnContext};
 use axum::{
     Extension, Json, Router,
@@ -36,9 +38,22 @@ pub struct AppState {
 pub fn build_router(state: AppState, auth: AuthState) -> Router {
     let protected = Router::new()
         .route("/v1/artifacts", get(list_artifacts).post(create_artifact))
+        .route("/v1/artifacts/{artifact_id}", get(get_artifact))
         .route(
             "/v1/artifacts/{artifact_id}/versions",
-            post(publish_version),
+            get(list_versions).post(publish_version),
+        )
+        .route(
+            "/v1/artifacts/{artifact_id}/versions/{version}",
+            get(get_artifact_version),
+        )
+        .route(
+            "/v1/artifacts/{artifact_id}/versions/{version}/diff",
+            get(diff_artifact_version),
+        )
+        .route(
+            "/v1/artifacts/{artifact_id}/versions/{version}/rollback",
+            post(rollback_artifact_version),
         )
         .route("/v1/gateway/chat", post(chat))
         .route("/v1/mcp/tools/call", post(call_mcp_tool))
@@ -85,6 +100,26 @@ async fn list_artifacts(
     Ok(Json(artifacts))
 }
 
+async fn get_artifact(
+    State(state): State<AppState>,
+    Extension(tenant_id): Extension<Uuid>,
+    Path(artifact_id): Path<Uuid>,
+) -> Result<Json<Artifact>, ApiError> {
+    let artifact = state.registry.get_artifact(tenant_id, artifact_id).await?;
+
+    Ok(Json(artifact))
+}
+
+async fn list_versions(
+    State(state): State<AppState>,
+    Extension(tenant_id): Extension<Uuid>,
+    Path(artifact_id): Path<Uuid>,
+) -> Result<Json<Vec<ArtifactVersion>>, ApiError> {
+    let versions = state.registry.list_versions(tenant_id, artifact_id).await?;
+
+    Ok(Json(versions))
+}
+
 #[derive(Deserialize)]
 struct CreateArtifactRequest {
     kind: ArtifactKind,
@@ -125,6 +160,88 @@ async fn publish_version(
         .await?;
 
     Ok((StatusCode::CREATED, Json(version)))
+}
+
+async fn get_artifact_version(
+    State(state): State<AppState>,
+    Extension(tenant_id): Extension<Uuid>,
+    Path((artifact_id, version)): Path<(Uuid, String)>,
+) -> Result<Json<ArtifactVersion>, ApiError> {
+    let version = parse_version(&version)?;
+    let version = state
+        .registry
+        .get_version(tenant_id, artifact_id, &version)
+        .await?;
+
+    Ok(Json(version))
+}
+
+#[derive(Deserialize)]
+struct DiffQuery {
+    against: String,
+}
+
+#[derive(Serialize)]
+struct ManifestDiff {
+    artifact_id: Uuid,
+    version: Version,
+    against: Version,
+    patch: ManifestPatch,
+}
+
+async fn diff_artifact_version(
+    State(state): State<AppState>,
+    Extension(tenant_id): Extension<Uuid>,
+    Path((artifact_id, version)): Path<(Uuid, String)>,
+    Query(query): Query<DiffQuery>,
+) -> Result<Json<ManifestDiff>, ApiError> {
+    let version = parse_version(&version)?;
+    let against = parse_version(&query.against)?;
+    let target = state
+        .registry
+        .get_version(tenant_id, artifact_id, &version)
+        .await?;
+    let baseline = state
+        .registry
+        .get_version(tenant_id, artifact_id, &against)
+        .await?;
+
+    Ok(Json(ManifestDiff {
+        artifact_id,
+        version,
+        against,
+        patch: diff_manifests(&baseline.manifest, &target.manifest),
+    }))
+}
+
+#[derive(Deserialize)]
+struct RollbackRequest {
+    as_version: String,
+}
+
+async fn rollback_artifact_version(
+    State(state): State<AppState>,
+    Extension(tenant_id): Extension<Uuid>,
+    Path((artifact_id, version)): Path<(Uuid, String)>,
+    Json(request): Json<RollbackRequest>,
+) -> Result<(StatusCode, Json<ArtifactVersion>), ApiError> {
+    let source_version = parse_version(&version)?;
+    let source = state
+        .registry
+        .get_version(tenant_id, artifact_id, &source_version)
+        .await?;
+    let restored = NewArtifactVersion::new(request.as_version, source.manifest)
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    let version = state
+        .registry
+        .publish_version(tenant_id, artifact_id, restored)
+        .await?;
+
+    Ok((StatusCode::CREATED, Json(version)))
+}
+
+fn parse_version(value: &str) -> Result<Version, ApiError> {
+    Version::parse(value).map_err(|error| ApiError::BadRequest(format!("invalid version: {error}")))
 }
 
 #[derive(Deserialize)]
@@ -587,5 +704,85 @@ mod tests {
             turn.output,
             agentmesh_session::SessionOutput::Value { value: json!(14) }
         );
+    }
+
+    #[tokio::test]
+    async fn lists_diffs_and_rolls_back_versions() {
+        let tenant_id = Uuid::new_v4();
+        let registry = MemoryRegistry::new();
+        let artifact = registry
+            .create_artifact(
+                NewArtifact::new(
+                    tenant_id,
+                    ArtifactKind::Agent,
+                    "versioned-agent",
+                    "version test",
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        registry
+            .publish_version(
+                tenant_id,
+                artifact.id,
+                NewArtifactVersion::new("1.0.0", json!({ "model": "small" })).unwrap(),
+            )
+            .await
+            .unwrap();
+        registry
+            .publish_version(
+                tenant_id,
+                artifact.id,
+                NewArtifactVersion::new("2.0.0", json!({ "model": "large", "tools": ["search"] }))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let app = test_app_for(tenant_id, Arc::new(registry), Arc::new(MockMcp));
+
+        let versions = Request::get(format!("/v1/artifacts/{}/versions", artifact.id))
+            .header(AUTHORIZATION, "Bearer test-key")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(versions).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let versions: Vec<ArtifactVersion> = serde_json::from_slice(&body).unwrap();
+        assert_eq!(versions.len(), 2);
+        assert_eq!(versions[0].version.to_string(), "2.0.0");
+
+        let diff = Request::get(format!(
+            "/v1/artifacts/{}/versions/2.0.0/diff?against=1.0.0",
+            artifact.id
+        ))
+        .header(AUTHORIZATION, "Bearer test-key")
+        .body(Body::empty())
+        .unwrap();
+        let response = app.clone().oneshot(diff).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let diff: Value = serde_json::from_slice(&body).unwrap();
+        assert!(!diff["patch"].as_array().unwrap().is_empty());
+
+        let rollback = Request::post(format!(
+            "/v1/artifacts/{}/versions/1.0.0/rollback",
+            artifact.id
+        ))
+        .header(AUTHORIZATION, "Bearer test-key")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"as_version":"3.0.0"}"#))
+        .unwrap();
+        let response = app.clone().oneshot(rollback).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let restored = Request::get(format!("/v1/artifacts/{}/versions/3.0.0", artifact.id))
+            .header(AUTHORIZATION, "Bearer test-key")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(restored).await.unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let restored: ArtifactVersion = serde_json::from_slice(&body).unwrap();
+        assert_eq!(restored.manifest, json!({ "model": "small" }));
     }
 }

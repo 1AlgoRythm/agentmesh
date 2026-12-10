@@ -56,6 +56,21 @@ impl RegistryStore for MemoryRegistry {
         Ok(artifact)
     }
 
+    async fn get_artifact(
+        &self,
+        tenant_id: Uuid,
+        artifact_id: Uuid,
+    ) -> Result<Artifact, RegistryError> {
+        self.state
+            .read()
+            .await
+            .artifacts
+            .get(&artifact_id)
+            .filter(|artifact| artifact.tenant_id == tenant_id)
+            .cloned()
+            .ok_or(RegistryError::NotFound)
+    }
+
     async fn list_artifacts(
         &self,
         tenant_id: Uuid,
@@ -78,6 +93,31 @@ impl RegistryStore for MemoryRegistry {
             .skip(offset.max(0) as usize)
             .take(limit.max(0) as usize)
             .collect())
+    }
+
+    async fn list_versions(
+        &self,
+        tenant_id: Uuid,
+        artifact_id: Uuid,
+    ) -> Result<Vec<ArtifactVersion>, RegistryError> {
+        let state = self.state.read().await;
+        let owns_artifact = state
+            .artifacts
+            .get(&artifact_id)
+            .is_some_and(|artifact| artifact.tenant_id == tenant_id);
+        if !owns_artifact {
+            return Err(RegistryError::NotFound);
+        }
+
+        let mut versions: Vec<_> = state
+            .versions
+            .iter()
+            .filter(|((id, _), _)| *id == artifact_id)
+            .map(|(_, version)| version.clone())
+            .collect();
+        versions.sort_by(|left, right| right.version.cmp(&left.version));
+
+        Ok(versions)
     }
 
     async fn publish_version(
@@ -226,5 +266,37 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(RegistryError::Conflict(_))));
+    }
+
+    #[tokio::test]
+    async fn versions_are_tenant_scoped_and_sorted_by_semver() {
+        let registry = MemoryRegistry::new();
+        let tenant_id = Uuid::new_v4();
+        let artifact = registry.create_artifact(artifact(tenant_id)).await.unwrap();
+        for version in ["1.0.0", "2.0.0", "1.5.0"] {
+            registry
+                .publish_version(
+                    tenant_id,
+                    artifact.id,
+                    NewArtifactVersion::new(version, json!({ "version": version })).unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+
+        let versions = registry
+            .list_versions(tenant_id, artifact.id)
+            .await
+            .unwrap();
+        let other_tenant = registry.list_versions(Uuid::new_v4(), artifact.id).await;
+
+        assert_eq!(
+            versions
+                .iter()
+                .map(|version| version.version.to_string())
+                .collect::<Vec<_>>(),
+            ["2.0.0", "1.5.0", "1.0.0"]
+        );
+        assert_eq!(other_tenant, Err(RegistryError::NotFound));
     }
 }

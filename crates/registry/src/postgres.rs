@@ -54,6 +54,28 @@ impl RegistryStore for PostgresRegistry {
         row_to_artifact(&row)
     }
 
+    async fn get_artifact(
+        &self,
+        tenant_id: Uuid,
+        artifact_id: Uuid,
+    ) -> Result<Artifact, RegistryError> {
+        let row = sqlx::query(
+            r#"
+            SELECT id, tenant_id, kind, name, description, created_at, updated_at
+            FROM artifacts
+            WHERE tenant_id = $1 AND id = $2
+            "#,
+        )
+        .bind(tenant_id)
+        .bind(artifact_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_error)?
+        .ok_or(RegistryError::NotFound)?;
+
+        row_to_artifact(&row)
+    }
+
     async fn list_artifacts(
         &self,
         tenant_id: Uuid,
@@ -79,6 +101,33 @@ impl RegistryStore for PostgresRegistry {
         .map_err(storage_error)?;
 
         rows.iter().map(row_to_artifact).collect()
+    }
+
+    async fn list_versions(
+        &self,
+        tenant_id: Uuid,
+        artifact_id: Uuid,
+    ) -> Result<Vec<ArtifactVersion>, RegistryError> {
+        let rows = sqlx::query(
+            r#"
+            SELECT v.id, v.artifact_id, v.version, v.manifest, v.checksum, v.created_at
+            FROM artifact_versions v
+            JOIN artifacts a ON a.id = v.artifact_id
+            WHERE a.tenant_id = $1 AND v.artifact_id = $2
+            "#,
+        )
+        .bind(tenant_id)
+        .bind(artifact_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage_error)?;
+        let mut versions = rows
+            .iter()
+            .map(row_to_version)
+            .collect::<Result<Vec<_>, _>>()?;
+        versions.sort_by(|left, right| right.version.cmp(&left.version));
+
+        Ok(versions)
     }
 
     async fn publish_version(

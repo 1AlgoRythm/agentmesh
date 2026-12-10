@@ -6,12 +6,15 @@ use agentmesh_core::{
 };
 use async_trait::async_trait;
 use semver::Version;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
 pub use memory::MemoryRegistry;
 pub use postgres::PostgresRegistry;
+
+pub type ManifestPatch = json_patch::Patch;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum RegistryError {
@@ -35,6 +38,12 @@ impl From<CoreError> for RegistryError {
 pub trait RegistryStore: Send + Sync {
     async fn create_artifact(&self, artifact: NewArtifact) -> Result<Artifact, RegistryError>;
 
+    async fn get_artifact(
+        &self,
+        tenant_id: Uuid,
+        artifact_id: Uuid,
+    ) -> Result<Artifact, RegistryError>;
+
     async fn list_artifacts(
         &self,
         tenant_id: Uuid,
@@ -42,6 +51,12 @@ pub trait RegistryStore: Send + Sync {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<Artifact>, RegistryError>;
+
+    async fn list_versions(
+        &self,
+        tenant_id: Uuid,
+        artifact_id: Uuid,
+    ) -> Result<Vec<ArtifactVersion>, RegistryError>;
 
     async fn publish_version(
         &self,
@@ -58,10 +73,38 @@ pub trait RegistryStore: Send + Sync {
     ) -> Result<ArtifactVersion, RegistryError>;
 }
 
+pub fn diff_manifests(from: &Value, to: &Value) -> ManifestPatch {
+    json_patch::diff(from, to)
+}
+
 pub(crate) fn manifest_checksum(manifest: &serde_json::Value) -> Result<String, RegistryError> {
     let bytes = serde_json::to_vec(manifest)
         .map_err(|error| RegistryError::Validation(error.to_string()))?;
     let digest = Sha256::digest(bytes);
 
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_diff_reconstructs_the_target() {
+        let from = serde_json::json!({
+            "model": "small",
+            "limits": { "tokens": 100 },
+            "tools": ["search"]
+        });
+        let to = serde_json::json!({
+            "model": "large",
+            "limits": { "tokens": 200 },
+            "tools": ["search", "calculator"]
+        });
+        let patch = diff_manifests(&from, &to);
+        let mut reconstructed = from;
+        json_patch::patch(&mut reconstructed, &patch).unwrap();
+
+        assert_eq!(reconstructed, to);
+    }
 }
