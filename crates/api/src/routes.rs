@@ -1,7 +1,8 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
+use agentmesh_analytics::{AnalyticsEvent, AnalyticsStore, AnalyticsSummary, CallOutcome};
 use agentmesh_core::{Artifact, ArtifactKind, NewArtifact, NewArtifactVersion};
-use agentmesh_model_gateway::{ChatRequest, ModelGateway};
+use agentmesh_model_gateway::{ChatRequest, GatewayError, ModelGateway};
 use agentmesh_registry::RegistryStore;
 use axum::{
     Extension, Json, Router,
@@ -24,6 +25,7 @@ use crate::{
 pub struct AppState {
     pub registry: Arc<dyn RegistryStore>,
     pub gateway: Arc<ModelGateway>,
+    pub analytics: Arc<dyn AnalyticsStore>,
 }
 
 pub fn build_router(state: AppState, auth: AuthState) -> Router {
@@ -34,6 +36,7 @@ pub fn build_router(state: AppState, auth: AuthState) -> Router {
             post(publish_version),
         )
         .route("/v1/gateway/chat", post(chat))
+        .route("/v1/analytics/summary", get(analytics_summary))
         .route_layer(middleware::from_fn_with_state(auth, require_api_key));
 
     Router::new()
@@ -124,6 +127,7 @@ struct ChatCompletionRequest {
 
 async fn chat(
     State(state): State<AppState>,
+    Extension(tenant_id): Extension<Uuid>,
     headers: HeaderMap,
     Json(request): Json<ChatCompletionRequest>,
 ) -> Result<Json<agentmesh_model_gateway::ChatResponse>, ApiError> {
@@ -136,16 +140,69 @@ async fn chat(
     let provider = request
         .provider
         .unwrap_or_else(|| "openai-compatible".into());
-    let response = state
+    let model = request.request.model.clone();
+    let started = Instant::now();
+    let result = state
         .gateway
         .complete(&provider, request.request, SecretString::from(api_key))
-        .await?;
+        .await;
+    let latency_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    let (outcome, error_code, prompt_tokens, completion_tokens) = match &result {
+        Ok(response) => (
+            CallOutcome::Success,
+            None,
+            response.usage.prompt_tokens,
+            response.usage.completion_tokens,
+        ),
+        Err(error) => (
+            CallOutcome::Failure,
+            Some(gateway_error_code(error).to_owned()),
+            0,
+            0,
+        ),
+    };
+    let event = AnalyticsEvent::model_call(
+        tenant_id,
+        provider.clone(),
+        model,
+        outcome,
+        error_code,
+        latency_ms,
+        prompt_tokens,
+        completion_tokens,
+    );
+    if let Err(error) = state.analytics.record(event).await {
+        tracing::warn!(%error, "failed to record analytics event");
+    }
 
-    Ok(Json(response))
+    result.map(Json).map_err(ApiError::from)
+}
+
+async fn analytics_summary(
+    State(state): State<AppState>,
+    Extension(tenant_id): Extension<Uuid>,
+) -> Result<Json<AnalyticsSummary>, ApiError> {
+    let summary = state.analytics.summary(tenant_id).await?;
+
+    Ok(Json(summary))
+}
+
+fn gateway_error_code(error: &GatewayError) -> &'static str {
+    match error {
+        GatewayError::UnknownProvider(_) => "unknown_provider",
+        GatewayError::DuplicateProvider(_) => "duplicate_provider",
+        GatewayError::InvalidRequest(_) => "invalid_request",
+        GatewayError::UpstreamStatus(429) => "provider_rate_limited",
+        GatewayError::UpstreamStatus(_) => "provider_error",
+        GatewayError::UpstreamUnavailable => "provider_unavailable",
+        GatewayError::InvalidResponse => "provider_invalid_response",
+        GatewayError::InvalidApiKey => "invalid_provider_key",
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use agentmesh_analytics::MemoryAnalytics;
     use agentmesh_registry::MemoryRegistry;
     use axum::{
         body::Body,
@@ -167,6 +224,7 @@ mod tests {
             AppState {
                 registry: Arc::new(MemoryRegistry::new()),
                 gateway: Arc::new(ModelGateway::new()),
+                analytics: Arc::new(MemoryAnalytics::default()),
             },
             auth,
         )
@@ -215,5 +273,31 @@ mod tests {
 
         assert_eq!(artifacts.len(), 1);
         assert_eq!(artifacts[0].name, "support-agent");
+    }
+
+    #[tokio::test]
+    async fn records_a_failed_gateway_call_in_the_summary() {
+        let app = test_app();
+        let chat = Request::post("/v1/gateway/chat")
+            .header(AUTHORIZATION, "Bearer test-key")
+            .header("x-provider-api-key", "provider-key")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"provider":"missing","model":"test-model","messages":[{"role":"user","content":"hello"}]}"#,
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(chat).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let summary = Request::get("/v1/analytics/summary")
+            .header(AUTHORIZATION, "Bearer test-key")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(summary).await.unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let summary: AnalyticsSummary = serde_json::from_slice(&body).unwrap();
+
+        assert_eq!(summary.total_calls, 1);
+        assert_eq!(summary.failed_calls, 1);
     }
 }

@@ -3,9 +3,22 @@
 version = 4
 
 [[package]]
+name = "agentmesh-analytics"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "thiserror",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "agentmesh-api"
 version = "0.1.0"
 dependencies = [
+ "agentmesh-analytics",
  "agentmesh-core",
  "agentmesh-model-gateway",
  "agentmesh-registry",

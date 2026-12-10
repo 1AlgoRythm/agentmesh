@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+agentmesh-analytics.workspace = true
 agentmesh-core.workspace = true
 agentmesh-model-gateway.workspace = true
 agentmesh-registry.workspace = true

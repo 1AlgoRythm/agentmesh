@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/api",
+    "crates/analytics",
     "crates/core",
     "crates/model-gateway",
     "crates/registry",
@@ -15,6 +16,7 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 agentmesh-core = { path = "crates/core" }
+agentmesh-analytics = { path = "crates/analytics" }
 agentmesh-model-gateway = { path = "crates/model-gateway" }
 agentmesh-registry = { path = "crates/registry" }
 anyhow = "1"

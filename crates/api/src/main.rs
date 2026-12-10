@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use agentmesh_analytics::MemoryAnalytics;
 use agentmesh_api::config::RegistryConfig;
 use agentmesh_api::{AppState, AuthState, Config, build_router};
 use agentmesh_model_gateway::{ModelGateway, OpenAiCompatibleProvider};
@@ -33,6 +34,7 @@ async fn main() -> anyhow::Result<()> {
         AppState {
             registry,
             gateway: Arc::new(gateway),
+            analytics: Arc::new(MemoryAnalytics::default()),
         },
         auth,
     );

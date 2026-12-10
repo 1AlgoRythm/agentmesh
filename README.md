@@ -34,7 +34,7 @@ The proxy position makes it possible to measure usage, latency, cost, errors,
 and tool behavior. Analytics can recommend changes, but a runtime behavior
 change must always go through a reviewed, versioned deployment.
 
-## Iteration 1: what exists now
+## Current vertical slice
 
 - Rust workspace with `core`, `registry`, `model-gateway`, and `api` crates.
 - Tenant-scoped artifact registry for agents and MCP servers.
@@ -44,13 +44,16 @@ change must always go through a reviewed, versioned deployment.
 - PostgreSQL registry with SQLx migrations for durable deployment.
 - BYOK model gateway with one OpenAI-compatible provider adapter.
 - Headless Axum API with hashed tenant API keys and tenant isolation.
+- Privacy-preserving model-call analytics with latency, outcome, and token
+  usage. Prompt and completion content are not stored.
+- Tenant-scoped analytics summary API backed by a bounded in-memory store.
 - Session manifest contracts for chat, calculator, browser, desktop, and custom
   surfaces. No session runtime is implemented yet.
 
 ## Deliberately excluded from iteration 1
 
 - Web UI, visual builder, and no-code editor.
-- Analytics storage, dashboards, recommendations, and billing.
+- Durable analytics storage, dashboards, recommendations, and billing.
 - MCP server execution or tool proxying.
 - Browser, desktop, or calculator runtime adapters.
 - Agent orchestration, vector databases, and model evaluation pipelines.
@@ -81,6 +84,9 @@ curl -X POST http://127.0.0.1:8080/v1/artifacts \
   -d '{"kind":"agent","name":"support-agent","description":"Support assistant"}'
 
 curl 'http://127.0.0.1:8080/v1/artifacts?kind=agent' \
+  -H 'Authorization: Bearer dev-key'
+
+curl http://127.0.0.1:8080/v1/analytics/summary \
   -H 'Authorization: Bearer dev-key'
 ```
 
@@ -121,7 +127,7 @@ exit criterion before the next phase starts.
 | --- | --- | --- |
 | 0. Contracts | Artifact, version, session, tenant, and gateway types | Invalid manifests and cross-tenant access are rejected |
 | 1. Registry and gateway | Publish agents/MCP servers, list versions, route BYOK model calls | A tenant can publish, read, and call through the API |
-| 2. Analytics spine | Append-only model and MCP events with cost, latency, errors | A request produces traceable usage without storing prompt content by default |
+| 2. Analytics spine (in progress) | Append-only model and MCP events with cost, latency, errors | A request produces traceable usage without storing prompt content by default |
 | 3. MCP proxy | Register a connection, authorize a tool call, record its result | One real MCP tool runs through the proxy with tenant policy |
 | 4. Session runtime | Manifest-driven chat and calculator sessions | Two different session surfaces use the same runtime contract |
 | 5. Maintenance loop | Health scores, version diffs, deprecation and rollback | Analytics can propose a change that is reviewed and versioned |
@@ -138,6 +144,8 @@ exit criterion before the next phase starts.
    permission-checking runtime.
 5. New infrastructure is added only when the current slice has a measurable
    need for it.
+6. Analytics stores metadata by default. Prompt, completion, and tool payload
+   retention must be an explicit tenant policy, not an accidental default.
 
 ## License
 

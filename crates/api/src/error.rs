@@ -1,3 +1,4 @@
+use agentmesh_analytics::AnalyticsError;
 use agentmesh_model_gateway::GatewayError;
 use agentmesh_registry::RegistryError;
 use axum::{
@@ -42,6 +43,14 @@ impl From<RegistryError> for ApiError {
 impl From<GatewayError> for ApiError {
     fn from(error: GatewayError) -> Self {
         Self::Gateway(error)
+    }
+}
+
+impl From<AnalyticsError> for ApiError {
+    fn from(error: AnalyticsError) -> Self {
+        match error {
+            AnalyticsError::Storage(message) => Self::Internal(message),
+        }
     }
 }
 
